@@ -31,6 +31,9 @@ const config = sceneConfig(preset, overrides);
   import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
   import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
   import { GroundData, createGrass } from '../lib/grass';
+  import { Footsteps } from '../lib/footsteps';
+  import { rigChairLanding } from '../lib/chair-landing';
+  import { newsprintMaterial, addOutline } from '../lib/newsprint';
   import { MOVER, footTravel, ringPath, withRingPath } from '../lib/dance-path';
   import { CRTPass } from '../lib/crt';
   import { GrooveLayer } from '../lib/groove';
@@ -60,9 +63,18 @@ const config = sceneConfig(preset, overrides);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.VSMShadowMap; // wide, smooth penumbra
     const scene = new THREE.Scene();
-    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 50);
-    camera.position.set(0, 10 * Math.sin(TILT) + 0.25, 10 * Math.cos(TILT));
-    camera.lookAt(0, 0.25, 0);
+    // Ortho by default; a preset with `persp` uses a Blender-matched perspective camera instead.
+    const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 50);
+    ortho.position.set(0, 10 * Math.sin(TILT) + 0.25, 10 * Math.cos(TILT));
+    ortho.lookAt(0, 0.25, 0);
+    const persp = cfg.persp ? new THREE.PerspectiveCamera(30, 1, 0.05, 60) : undefined;
+    if (persp && cfg.persp) {
+      // Blender (x, y, z) -> three (x, z, -y); Blender camera X rotation 90° = level, so pitch = rotX - 90.
+      const [bx, by, bz] = cfg.persp.position;
+      persp.position.set(bx, bz, -by);
+      persp.rotation.set(THREE.MathUtils.degToRad(cfg.persp.rotX - 90), THREE.MathUtils.degToRad(cfg.persp.rotZ ?? 0), 0, 'YXZ');
+    }
+    const camera: THREE.Camera = persp ?? ortho;
     scene.add(new THREE.HemisphereLight(0xffffff, 0x886644, 2.2));
     const sun = new THREE.DirectionalLight(0xffffff, 2);
     sun.position.set(-4, 3.5, 1.5);
@@ -102,30 +114,65 @@ const config = sceneConfig(preset, overrides);
     scene.add(floor);
 
     // Grass that remembers footprints (see lib/grass.ts).
-    const ground = new GroundData(renderer, PATCH, PRINT_RECOVER);
-    const grass = createGrass(ground, PATCH, { count: touch ? cfg.blades.touch : cfg.blades.desktop, brightness: cfg.grass.brightness });
+    const ground = new GroundData(renderer, PATCH, cfg.walkers.printRecover ?? PRINT_RECOVER);
+    const grass = createGrass(ground, PATCH, { count: touch ? cfg.blades.touch : cfg.blades.desktop, brightness: cfg.grass.brightness, height: cfg.grass.height, width: cfg.grass.width, newsprint: cfg.grass.newsprint, pixelRatio: renderer.getPixelRatio() });
     scene.add(grass.group);
 
     const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
     const motionUrls = COUNT ? cfg.walkers.motions : []; // no dancers: don't download them
-    const [chairGltf, actor, ...motions] = await Promise.all([
+    const [chairGltf, hatGltf, actor, ...motions] = await Promise.all([
       loader.loadAsync(host.dataset.chair!),
+      cfg.hat ? loader.loadAsync(cfg.hat.url) : undefined,
       COUNT ? loader.loadAsync(host.dataset.model!) : undefined,
       ...motionUrls.map((u) => loader.loadAsync(u)),
     ]);
 
     // The seat.
+    const chairMat = newsprintMaterial({}, renderer.getPixelRatio());
     const chair = chairGltf.scene;
     chair.scale.setScalar(cfg.chair.scale);
-    chair.rotation.y = CHAIR_TURN;
-    chair.position.set(cfg.chair.x, 0, cfg.chair.z);
     chair.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
       mesh.frustumCulled = false;
       mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      if (cfg.chair.style === 'newsprint') mesh.material = chairMat;
     });
-    scene.add(chair);
+    // Landing (lib/chair-landing.ts): drops in tipped onto one leg-edge and rocks from leg to leg, as in Blender.
+    const { root: chairRig, landing } = rigChairLanding(chair, cfg.chair.scale, cfg.chair.turn, !!cfg.chair.landing && !reduceMotion);
+    chairRig.position.set(cfg.chair.x, 0, cfg.chair.z);
+    if (cfg.chair.style === 'newsprint') addOutline(chair, 0.012 / cfg.chair.scale);
+
+    // A hat resting on the seat (Wole's fedora). It rides inside the chair rig and lands late (secondary motion).
+    if (cfg.hat && hatGltf) {
+      const hatCfg = cfg.hat;
+      const hat = hatGltf.scene;
+      const box = new THREE.Box3().setFromObject(chair);
+      const seatY = box.min.y + (box.max.y - box.min.y) * hatCfg.seat; // seat height as a share of chair height
+      const off = new THREE.Vector3(hatCfg.x, 0, hatCfg.z).applyAxisAngle(new THREE.Vector3(0, 1, 0), -CHAIR_TURN); // world offset → chair frame
+      const holder = landing.hatHolder;
+      holder.position.set(off.x, seatY, off.z);
+      holder.userData.baseY = seatY;
+      hat.scale.setScalar(hatCfg.scale);
+      hat.rotation.set(THREE.MathUtils.degToRad(hatCfg.tilt ?? 0), THREE.MathUtils.degToRad(hatCfg.turn ?? 0), 0);
+      const pr = renderer.getPixelRatio();
+      const crown = newsprintMaterial({ paper: '#F4EDD8', light: '#C9BE9C', mid: '#8A7E5E', dark: '#3A3020' }, pr);
+      const band = newsprintMaterial({ paper: '#7A5A44', light: '#5A3F2E', mid: '#3A281C', dark: '#1C120C' }, pr);
+      hat.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
+        m.material = /Cinta|Cube/i.test(m.name + (m.parent?.name ?? '')) ? band : crown;
+      });
+      addOutline(hat, 0.006);
+      holder.add(hat);
+      scene.add(chairRig); // world matrices need the rig in the scene before the hat is handed over
+      chairRig.updateMatrixWorld(true);
+      const hatBox = new THREE.Box3().setFromObject(hat).getSize(new THREE.Vector3());
+      landing.fallHat(hat, scene, Math.max(hatBox.x, hatBox.z) / 2, camera.position.clone());
+    }
+    scene.add(chairRig);
     figPos[COUNT].set(cfg.chair.x, cfg.chair.z);
 
     // --- walkers (home preset) -------------------------------------------------------------------------
@@ -211,6 +258,7 @@ const config = sceneConfig(preset, overrides);
         contact.scale.setScalar(0.55 / cfg.walkers.scale);
         contact.position.y = 0.01;
         fig.add(contact);
+        if (cfg.walkers.hidden) fig.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.visible = false; }); // bones still move the feet
         scene.add(fig);
         // Dancers are spread evenly round the ring and only slightly out of step: being on the same beat means
         // they push off and pause together, so they keep their spacing (one dance, danced as a group).
@@ -227,7 +275,7 @@ const config = sceneConfig(preset, overrides);
         mixer.update(0);
         const feet = (['L', 'R'] as const).flatMap((s): Foot[] => {
           const heel = fig.getObjectByName(`CC_Base_${s}_Foot`), toe = fig.getObjectByName(`CC_Base_${s}_ToeBase`);
-          return heel && toe ? [{ heel, toe, print: ground.addPrint(), low: Infinity, z: 0, y: 0 }] : [];
+          return heel && toe ? [{ heel, toe, print: ground.addPrint(s === 'R' ? 1 : -1), low: Infinity, z: 0, y: 0 }] : [];
         });
         walkers.push({ fig, mixer, i, feet, groove: new GrooveLayer(fig, cfg.walkers.groove) });
       }
@@ -242,7 +290,8 @@ const config = sceneConfig(preset, overrides);
       const planted = 1 - THREE.MathUtils.smoothstep(y, f.low + 0.01, f.low + 0.04);
       const dx = toe.x - heel.x, dz = toe.z - heel.z;
       const len = Math.hypot(dx, dz);
-      f.print.set((heel.x + toe.x) / 2, (heel.z + toe.z) / 2, Math.atan2(dx, dz), len * 1.5 + 0.03, len * 0.7 + 0.025, planted);
+      const footLen = len * 1.45 + 0.03; // a bare foot, flat on the grass: about 0.4 of its length wide
+      f.print.set((heel.x + toe.x) / 2, (heel.z + toe.z) / 2, Math.atan2(dx, dz), footLen, footLen * 0.42, planted);
     };
 
     // --- framing -----------------------------------------------------------------------------------------
@@ -264,11 +313,20 @@ const config = sceneConfig(preset, overrides);
       const w = host.clientWidth || innerWidth, h = host.clientHeight || innerHeight;
       renderer.setSize(w, h, false);
       crt?.resize();
-      const viewH = Math.max(cfg.fit.minHeight, needW / (w / h));
-      const viewW = viewH * (w / h);
-      camera.left = -viewW / 2; camera.right = viewW / 2;
-      camera.top = viewH / 2 + cfg.fit.lift; camera.bottom = -viewH / 2 + cfg.fit.lift;
-      camera.updateProjectionMatrix();
+      if (persp && cfg.persp) {
+        // Blender sensor fit "auto": the sensor width spans the longer side.
+        const aspect = w / h;
+        const half = (cfg.persp.sensor ?? 36) / 2 / cfg.persp.lens;
+        persp.aspect = aspect;
+        persp.fov = THREE.MathUtils.radToDeg(2 * Math.atan(aspect >= 1 ? half / aspect : half));
+        persp.updateProjectionMatrix();
+      } else {
+        const viewH = cfg.fit.height ?? Math.max(cfg.fit.minHeight, needW / (w / h)); // fit.height: frame by height
+        const viewW = viewH * (w / h);
+        ortho.left = -viewW / 2; ortho.right = viewW / 2;
+        ortho.top = viewH / 2 + cfg.fit.lift; ortho.bottom = -viewH / 2 + cfg.fit.lift;
+        ortho.updateProjectionMatrix();
+      }
       placeLabel(w, h);
     };
     resize();
@@ -279,6 +337,7 @@ const config = sceneConfig(preset, overrides);
     document.addEventListener('ras:stop', () => { stopped = true; });
     document.addEventListener('ras:go', () => { stopped = false; });
 
+    const footsteps = (cfg.footsteps ? [cfg.footsteps].flat() : []).map((o) => new Footsteps(ground, o));
     const clock = new THREE.Clock();
     let t = 0;
     renderer.setAnimationLoop(() => {
@@ -288,6 +347,8 @@ const config = sceneConfig(preset, overrides);
         if (!stopped) walkers.forEach((w) => { w.mixer.update(dt); w.groove.apply(t); figPos[w.i].set(w.fig.position.x, w.fig.position.z); }); // the clip moves them, the groove adds the bounce
         t += dt;
         grass.setTime(t);
+        if (!stopped) footsteps.forEach((w) => w.update(dt));
+        landing.update(dt);
         if (walkers.length) {
           scene.updateMatrixWorld();
           walkers.forEach((w) => w.feet.forEach(stepFoot));

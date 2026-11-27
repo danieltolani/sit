@@ -8,6 +8,7 @@
 //   - instead of wheel tracks, feet stamp soft prints into an off-screen top-down render target
 //     ("ground data"), which slowly fades back to zero; the grass reads it to flatten blades.
 import * as THREE from 'three';
+import { applyNewsprint, type NewsprintOptions } from './newsprint';
 
 /** Half-axes of the patch on the ground (world x / z). */
 export type Patch = { a: number; b: number };
@@ -95,16 +96,32 @@ export class GroundData {
   }
 
   /** ...then stamp the prints on top, keeping the stronger of old and new (MAX blending). */
-  addPrint(): Print {
+  addPrint(side: 1 | -1 = 1): Print {
     const mat = new THREE.ShaderMaterial({
-      uniforms: { uStrength: { value: 0 } },
+      uniforms: { uStrength: { value: 0 }, uSide: { value: side } },
       vertexShader: quadVert,
       fragmentShader: /* glsl */ `
-        uniform float uStrength; varying vec2 vUv;
+        uniform float uStrength, uSide; varying vec2 vUv;
+        // a bare, flat foot seen from above: heel and ball pressed deepest, joined by the outer edge (the arch on
+        // the inside stays unpressed), and five separate toes in an arc above the ball, the big toe the largest
+        float blob(vec2 p, vec2 c, vec2 r, float depth) { return depth * (1.0 - smoothstep(0.8, 1.0, length((p - c) / r))); }
         void main() {
-          vec2 p = vUv * 2.0 - 1.0;          // y runs heel (-1) to toe (+1)
-          p.x *= 1.0 - 0.2 * p.y;            // a touch wider at the ball of the foot
-          float v = 1.0 - smoothstep(0.45, 1.0, length(p));
+          vec2 p = vUv * 2.0 - 1.0;          // y runs heel (-1) to toe (+1); x is across the foot
+          p.x *= uSide;                      // +x = the inner (big toe) side, for either foot
+          float e = 0.06;
+          float xL = -0.48 - 0.22 * smoothstep(-0.95, -0.25, p.y) - 0.08 * smoothstep(0.0, 0.4, p.y);       // outer edge
+          float xR = -0.26 + 0.62 * exp(-pow((p.y + 0.66) / 0.27, 2.0)) + 1.02 * exp(-pow((p.y - 0.28) / 0.24, 2.0)); // inner edge: heel, arch, ball
+          float top = 0.50 + 0.12 * p.x - 0.36 * p.x * p.x;
+          float bot = -0.96 + 0.60 * pow((p.x + 0.06) / 0.6, 2.0);
+          float sole = (1.0 - smoothstep(-e, e, xL - p.x)) * (1.0 - smoothstep(-e, e, p.x - xR))
+                     * (1.0 - smoothstep(-e, e, p.y - top)) * (1.0 - smoothstep(-e, e, bot - p.y));
+          float depth = 0.72 + 0.28 * max(exp(-pow((p.y + 0.62) / 0.3, 2.0)), exp(-pow((p.y - 0.3) / 0.25, 2.0)));
+          float v = sole * depth;
+          v = max(v, blob(p, vec2(0.50, 0.71), vec2(0.22, 0.17), 0.95));          // big toe
+          v = max(v, blob(p, vec2(0.17, 0.75), vec2(0.13, 0.11), 0.85));
+          v = max(v, blob(p, vec2(-0.08, 0.72), vec2(0.12, 0.10), 0.82));
+          v = max(v, blob(p, vec2(-0.31, 0.65), vec2(0.11, 0.09), 0.8));
+          v = max(v, blob(p, vec2(-0.52, 0.54), vec2(0.10, 0.085), 0.78));        // little toe
           gl_FragColor = vec4(v * uStrength, 0.0, 0.0, 1.0);
         }`,
       blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation,
@@ -164,6 +181,9 @@ export type GrassOptions = {
   wind?: { dir: [number, number]; strength: number };
   /** Overall brightness of the grass (blades and the disc under them): 1 = the colours as set, 0.8 = darker. */
   brightness?: number;
+  /** Newsprint tones + hatching/stipple over the grass (same marks as the chair, in greens). */
+  newsprint?: NewsprintOptions;
+  pixelRatio?: number;
   /** Sand apron around the grass: how far it reaches (× the patch), where its fade starts (0..1 of that), colours. */
   sand?: { reach?: number; fadeFrom?: number; near?: THREE.ColorRepresentation; far?: THREE.ColorRepresentation };
   /** Sparse tufts on the sand just outside the grass: how far out (× the patch) and how dense (0..1). */
@@ -269,8 +289,15 @@ export function createGrass(ground: GroundData, patch: Patch, opts: GrassOptions
         // the edge: blades keep their density but shrink towards the rim — this is the fade
         float edge = mix(uEdge.y, 1.0, 1.0 - smoothstep(uEdge.x, 1.0, r));
         edge *= 1.0 - 0.6 * smoothstep(1.0, uTuftReach, r); // the tufts on the sand are smaller still
+        // the print itself, plus the blades just around it bending away (so the dent reads from a low camera)
         float press = clamp(texture2D(uGround, groundUv(c)).r, 0.0, 1.0);
-        float h = uHeight * mix(0.6, 1.0, aRand.x) * edge * (1.0 - 0.8 * press);
+        vec2 gx = vec2(0.045, 0.0), gz = vec2(0.0, 0.045);
+        float near = 0.25 * (clamp(texture2D(uGround, groundUv(c + gx)).r, 0.0, 1.0) + clamp(texture2D(uGround, groundUv(c - gx)).r, 0.0, 1.0)
+                          + clamp(texture2D(uGround, groundUv(c + gz)).r, 0.0, 1.0) + clamp(texture2D(uGround, groundUv(c - gz)).r, 0.0, 1.0));
+        vec2 away = vec2(texture2D(uGround, groundUv(c - gx)).r - texture2D(uGround, groundUv(c + gx)).r,
+                         texture2D(uGround, groundUv(c - gz)).r - texture2D(uGround, groundUv(c + gz)).r);
+        float rim = clamp(near - press, 0.0, 1.0);
+        float h = uHeight * mix(0.6, 1.0, aRand.x) * edge * (1.0 - 0.95 * press) * (1.0 - 0.6 * rim);
         float w = uWidth * mix(0.75, 1.25, aRand.y) * mix(0.55, 1.0, edge) * (1.0 - t) * (1.0 + 0.45 * t);
         float yaw = (aRand.y - 0.5) * 11.3;  // mostly facing the camera (which looks down -z)
         transformed.x += cos(yaw) * side * w;
@@ -279,11 +306,12 @@ export function createGrass(ground: GroundData, patch: Patch, opts: GrassOptions
         // and a trodden blade lies down in its own random direction instead
         float la = aRand.x * 6.2832;
         vec2 own = vec2(cos(la), sin(la));
-        vec2 lean = (own * 0.18 * aRand.y + windAt(c, aRand.x)) * (1.0 - press) + own * press * 1.1;
+        vec2 lean = (own * 0.18 * aRand.y + windAt(c, aRand.x)) * (1.0 - press) + own * press * 1.1
+                  + clamp(away * 3.0, -1.0, 1.0) * rim * 1.2;        // the rim of the print leans out of it
         float bow = t * t;                   // quadratic: stiff at the root, bends at the tip
         transformed.xz += lean * h * bow * 1.6;
         transformed.y += h * t * (1.0 - 0.35 * length(lean) * bow); // a bent blade is a little lower
-        vTip = t; vPress = press; vEdge = edge; vFront = q.y;
+        vTip = t; vPress = max(press, rim * 0.85); vEdge = edge; vFront = q.y;
         vVar = vnoise(c * 2.6 + 5.0);
         // meadow: slow noise, sharpened into soft patches of lighter grass
         vMeadow = smoothstep(0.45, 0.8, vnoise(c * 0.9 + 11.0) * 0.7 + vnoise(c * 2.4 + 3.0) * 0.3);`);
@@ -300,8 +328,14 @@ export function createGrass(ground: GroundData, patch: Patch, opts: GrassOptions
         g *= mix(0.9, 1.08, vVar);                            // small painterly variation blade to blade
         g = mix(g, uShade, 0.3 * smoothstep(0.15, 1.0, vFront)); // front of the mound falls into cool shade
         g = mix(g, uTrodden, vPress * 0.8);                   // trodden blades take the footprint colour
-        diffuseColor.rgb *= g * uBright;`);
+        diffuseColor.rgb *= g * uBright;
+        vec3 npMass = mix(mix(uRoot, uBlade, 0.6), uMeadow, vMeadow * 0.6);
+        npMass = mix(npMass, uShade, 0.3 * smoothstep(0.15, 1.0, vFront));
+        npMass = mix(npMass, uTrodden, vPress * 0.8) * uBright;
+        float npPress = vPress;
+        float npTip = smoothstep(0.0, 1.0, vTip);`);
   };
+  if (opts.newsprint) applyNewsprint(mat, opts.newsprint, opts.pixelRatio ?? 1, 'ras-grass-np', false, true);
   const blades = new THREE.Mesh(geo, mat);
   blades.frustumCulled = false;
   blades.receiveShadow = true;
@@ -325,9 +359,13 @@ export function createGrass(ground: GroundData, patch: Patch, opts: GrassOptions
         g = mix(g, uRoot, 0.25 * smoothstep(0.8, 1.0, gr));          // a little deeper right at the rim
         float press = clamp(texture2D(uGround, groundUv(vWorldXZ)).r, 0.0, 1.0);
         diffuseColor.rgb *= mix(g, uTrodden, press * 0.6) * uBright;
+        vec3 npMass = diffuseColor.rgb;
+        float npPress = press;
+        float npTip = 0.0;
         float streak = streakAt(vLocal);
         diffuseColor.a *= 1.0 - smoothstep(0.9, 1.0, gr + (streak - 0.5) * 0.08); // tight, with a ragged brush edge`);
   };
+  if (opts.newsprint) applyNewsprint(soilMat, opts.newsprint, opts.pixelRatio ?? 1, 'ras-grass-soil-np', false, true);
   const soilDisc = new THREE.Mesh(new THREE.CircleGeometry(1, 160).rotateX(-Math.PI / 2), soilMat);
   soilDisc.scale.set(a, 1, b);
   soilDisc.position.y = 0.001;

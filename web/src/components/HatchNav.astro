@@ -1,0 +1,179 @@
+---
+// Home navigation (VACANT-SEAT 1173:2901 top left, 1173:2899 top right, 1173:3084 bottom right).
+// Outlined buttons carry hand-made hatching (see the client script at the bottom): the current page shows it
+// full; on hover the strokes draw in, staggered from top left to bottom right, and draw out the same way on leave.
+interface Props { current?: string; seat?: string }
+const { current = 'home', seat = 'presidential' } = Astro.props;
+const seats = [
+  { id: 'presidential', label: 'PRESIDENTIAL', href: '/seats/presidential' },
+  { id: 'senate', label: 'SENATE', href: '/seats/senate' },
+  { id: 'reps', label: 'REPS', href: '/seats/reps' },
+  { id: 'gov', label: 'GOV.', href: '/seats/gov' },
+  { id: 'all', label: 'ALL.', href: '/seats' },
+];
+---
+<nav class="hn" aria-label="Main">
+  <div class="hn-tl">
+    <a class:list={['hn-btn hn-hatch hn-strong', { 'is-current': current === 'home' }]} href="/" style="width:123px" aria-current={current === 'home' ? 'page' : undefined}>
+      <span class="hn-label">HOME</span>
+    </a>
+    <a class="hn-btn hn-dark hn-strong" href="/voter-education">
+      <span>VOTER EDUCATION</span><img src="/img/arrow-up-right.svg" alt="" width="16" height="16" />
+    </a>
+  </div>
+
+  <div class="hn-tr">
+    <a class:list={['hn-btn hn-hatch hn-strong', { 'is-current': current === 'about' }]} href="/about" aria-current={current === 'about' ? 'page' : undefined}>
+      <span class="hn-label">WHAT IS THIS?</span>
+    </a>
+  </div>
+
+  <div class="hn-br">
+    <div class="hn-bar">SEATS</div>
+    <div class="hn-row">
+      {seats.map((s) => (
+        <a class:list={['hn-btn hn-hatch', { 'is-current': seat === s.id }]} href={s.href} style={s.id === 'presidential' ? 'width:123px' : undefined} aria-current={seat === s.id ? 'page' : undefined}>
+          <span class="hn-label">{s.label}</span>
+        </a>
+      ))}
+    </div>
+  </div>
+</nav>
+
+<style>
+  .hn { font-family: 'Inter', system-ui, sans-serif; }
+  .hn-tl, .hn-tr, .hn-br { position: fixed; z-index: 20; display: flex; gap: 8px; }
+  .hn-tl { left: 10.45vw; top: 15.97vh; }                 /* 158, 138 of 1512 × 864 */
+  .hn-tr { right: 10.65vw; top: 15.97vh; }                /* right edge 1351 */
+  .hn-br { right: 10.65vw; top: 75.1vh; flex-direction: column; width: 417px; } /* 934, 649 */
+  .hn-row { display: flex; gap: 8px; }
+
+  .hn-btn {
+    position: relative; display: inline-flex; align-items: center; justify-content: center;
+    height: 40px; padding: 0 14px; border-radius: 2px; overflow: hidden; box-sizing: border-box;
+    font-size: 12px; letter-spacing: 0.72px; line-height: 1; font-weight: 500; text-decoration: none; white-space: nowrap;
+  }
+  .hn-row .hn-btn { height: 39px; }
+  .hn-strong { font-weight: 700; }          /* Suisse Int'l Bold in the design; Inter Bold until Suisse is added */
+  .hn-hatch { background: #fff; border: 1px solid #0d0d0d; color: #0d0d0d; }
+  .hn-dark { background: #00221b; color: #fff; gap: 10px; padding: 0 16px; }
+  .hn-dark:hover { background: #003a2e; }
+  .hn-bar {
+    height: 41px; display: flex; align-items: center; justify-content: center; border-radius: 2px;
+    background: #00221b; color: #fff; font-size: 12px; letter-spacing: 0.72px; font-weight: 500;
+  }
+  .hn-label { position: relative; z-index: 1; background: #fff; padding: 0 3px; box-shadow: 0 0 0 1px #fff; }
+  .hn-tl .hn-hatch .hn-label { color: #00221b; }
+  :global(.hn-lines) { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  :global(.hn-lines line) { stroke: #0d0d0d; stroke-linecap: butt; }
+</style>
+
+<script>
+  // Hand-made hatching: ~20° strokes leaning right, ~4 px apart, with uneven spacing, angle, weight and small
+  // breaks so it reads drawn rather than ruled (the Figma version is perfectly even).
+  // Strokes are animated by moving their end points (not dash offsets: Chrome re-phases dashes unreliably).
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  // Pen-scratch timing ("skrshh skrsh skrs"): each stroke is a quick flick, strokes fire in three bursts that
+  // get shorter, with a tiny pause between bursts, and the pen zig-zags (down, up, down…) like real hatching.
+  const DUR = 70;                                   // ms per stroke flick
+  const ease = (t: number) => 1 - (1 - t) * (1 - t); // fast start, quick settle
+  function rand(seed: number) { return () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; }; }
+  function clip(x1: number, y1: number, x2: number, y2: number, w: number, h: number) {
+    let t0 = 0, t1 = 1; const dx = x2 - x1, dy = y2 - y1;
+    for (const [p, q] of [[-dx, x1], [dx, w - x1], [-dy, y1], [dy, h - y1]]) {
+      if (p === 0) { if (q < 0) return null; continue; }
+      const t = q / p;
+      if (p < 0) { if (t > t1) return null; if (t > t0) t0 = t; } else { if (t < t0) return null; if (t < t1) t1 = t; }
+    }
+    if (t1 - t0 < 0.02) return null;
+    return [x1 + dx * t0, y1 + dy * t0, x1 + dx * t1, y1 + dy * t1];
+  }
+
+  type L = { el: SVGLineElement; a: number[]; b: number[]; delay: number; head: number; tail: number; h0: number; t0: number };
+
+  function hatch(btn: HTMLElement, seed: number) {
+    const w = btn.clientWidth, h = btn.clientHeight;
+    const r = rand(seed);
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('class', 'hn-lines');
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    svg.setAttribute('aria-hidden', 'true');
+    const lean = Math.tan((20 * Math.PI) / 180) * h;
+    const lines: L[] = [];
+    let x = -lean - 2;
+    while (x < w + 2) {
+      const tilt = lean * (0.85 + r() * 0.3);
+      const top = -2 + r() * 1.5, bot = h + 2 - r() * 1.5;
+      const pieces = r() < 0.18 ? (() => { const cut = 0.3 + r() * 0.4, gap = 0.04 + r() * 0.06; return [[0, cut], [cut + gap, 1]]; })() : [[0, 1]];
+      const weight = (0.7 + r() * 0.6).toFixed(2), op = (0.75 + r() * 0.25).toFixed(2);
+      for (const [pa, pb] of pieces) {
+        // each stroke runs from its top (right) end down to its bottom (left) end
+        const c = clip(x + tilt - tilt * pa, top + (bot - top) * pa, x + tilt - tilt * pb, top + (bot - top) * pb, w, h);
+        if (!c) continue;
+        const el = document.createElementNS(SVGNS, 'line');
+        el.setAttribute('stroke-width', weight);
+        el.setAttribute('opacity', op);
+        svg.appendChild(el);
+        lines.push({ el, a: [c[0], c[1]], b: [c[2], c[3]], delay: Math.min(c[0], c[2]) + c[1] * 0.5, head: 0, tail: 0, h0: 0, t0: 0 });
+      }
+      x += 3.2 + r() * 1.8;
+    }
+    btn.prepend(svg);
+    // order top-left → bottom-right, then schedule in three shrinking bursts with a jittery rhythm
+    lines.sort((p, q) => p.delay - q.delay);
+    const n = lines.length, cuts = [0, Math.round(n * 0.45), Math.round(n * 0.78), n];
+    let tcur = 0;
+    for (let k = 0; k < 3; k++) {
+      for (let i = cuts[k]; i < cuts[k + 1]; i++) {
+        const l = lines[i];
+        if (i % 2 === 1) { const t = l.a; l.a = l.b; l.b = t; } // zig-zag: every other stroke goes bottom → top
+        l.delay = tcur;
+        tcur += 4 + r() * 4;                                      // ~4–8 ms between flicks
+      }
+      tcur += 28 + r() * 18;                                     // the pen lifts between bursts
+    }
+    const SWEEP = tcur;
+
+    const draw = (l: L) => {
+      const lerp = (t: number) => [l.a[0] + (l.b[0] - l.a[0]) * t, l.a[1] + (l.b[1] - l.a[1]) * t];
+      const [x1, y1] = lerp(l.tail), [x2, y2] = lerp(l.head);
+      l.el.setAttribute('x1', x1.toFixed(2)); l.el.setAttribute('y1', y1.toFixed(2));
+      l.el.setAttribute('x2', x2.toFixed(2)); l.el.setAttribute('y2', y2.toFixed(2));
+      l.el.style.display = l.head - l.tail > 0.001 ? '' : 'none';
+    };
+    let mode: 'in' | 'out' = 'out', start = 0, raf = 0;
+    const tick = (now: number) => {
+      let busy = false;
+      for (const l of lines) {
+        const t = Math.min(1, Math.max(0, (now - start - l.delay) / DUR)), e = ease(t);
+        if (mode === 'in') { l.tail = 0; l.head = l.h0 + (1 - l.h0) * e; }
+        else { l.tail = l.t0 + (l.head - l.t0) * e; if (l.tail >= l.head - 0.001) { l.tail = 0; l.head = 0; } }
+        if (t < 1) busy = true;
+        draw(l);
+      }
+      raf = busy ? requestAnimationFrame(tick) : 0;
+    };
+    const play = (m: 'in' | 'out') => {
+      if (m === mode) return;
+      mode = m; start = performance.now();
+      for (const l of lines) {
+        if (m === 'in') { if (l.tail > 0) { l.head = 0; l.tail = 0; } l.h0 = l.head; } // mid draw-out strokes restart from their top
+        else l.t0 = l.tail;                                                            // draw out from the top end
+      }
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) start -= SWEEP + DUR;
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    const full = () => { mode = 'in'; lines.forEach((l) => { l.head = 1; l.tail = 0; draw(l); }); };
+    lines.forEach(draw);
+    return { play, full };
+  }
+
+  document.querySelectorAll<HTMLElement>('.hn .hn-hatch').forEach((btn, i) => {
+    const h = hatch(btn, 1234 + i * 97);
+    if (btn.classList.contains('is-current')) { h.full(); return; }
+    btn.addEventListener('pointerenter', () => h.play('in'));
+    btn.addEventListener('pointerleave', () => h.play('out'));
+    btn.addEventListener('focus', () => h.play('in'));
+    btn.addEventListener('blur', () => h.play('out'));
+  });
+</script>
