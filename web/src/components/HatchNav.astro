@@ -2,18 +2,39 @@
 // Home navigation (VACANT-SEAT 1173:2901 top left, 1173:2899 top right, 1173:3084 bottom right).
 // Outlined buttons carry hand-made hatching (see the client script at the bottom): the current page shows it
 // full; on hover the strokes draw in, staggered from top left to bottom right, and draw out the same way on leave.
-interface Props { current?: string; seat?: string }
-const { current = 'home', seat = 'presidential' } = Astro.props;
-const seats = [
+// seatMode 'filter' (stats page): the SEATS buttons don't navigate; clicking one makes it current and fires a
+// `ras:seat-filter` event on window with { detail: id }.
+interface Props { current?: string; seat?: string; seatMode?: 'link' | 'filter' }
+const { current = 'home', seat = 'presidential', seatMode = 'link' } = Astro.props;
+const linkSeats = [
   { id: 'presidential', label: 'PRESIDENTIAL', href: '/seats/presidential' },
   { id: 'senate', label: 'SENATE', href: '/seats/senate' },
   { id: 'reps', label: 'REPS', href: '/seats/reps' },
   { id: 'gov', label: 'GOV.', href: '/seats/gov' },
   { id: 'all', label: 'ALL.', href: '/seats' },
 ];
+const filterSeats = [
+  { id: 'presidential', label: 'PRESIDENTIAL', href: '' },
+  { id: 'senate', label: 'SENATE', href: '' },
+  { id: 'reps', label: 'REPS', href: '' },
+  { id: 'gov', label: 'GOV.', href: '' },
+  { id: 'assembly', label: 'ASSEMBLY', href: '' },
+  { id: 'all', label: 'ALL.', href: '' },
+];
+const seats = seatMode === 'filter' ? filterSeats : linkSeats;
+const NOTE = 'Every four years, a few days decide the next four. Here we provide you with information and resources to make an informed choice.';
 ---
 <nav class="hn" aria-label="Main">
-  <div class="hn-tl">
+  <!-- phones only (VACANT-SEAT 1332:1594): MENU opens the top-row links as a small panel under it -->
+  <button type="button" class="hn-btn hn-hatch hn-strong hn-menu" aria-expanded="false" aria-controls="hn-tl hn-tr">
+    <span class="hn-label">MENU<svg class="hn-menu-icon" width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+      <!-- three straight lines (hamburger), same pen as the button hatching -->
+      <line x1="0" y1="1.5" x2="20" y2="1.5" />
+      <line x1="0" y1="7" x2="20" y2="7" />
+      <line x1="0" y1="12.5" x2="20" y2="12.5" />
+    </svg></span>
+  </button>
+  <div class="hn-tl" id="hn-tl">
     <a class:list={['hn-btn hn-hatch hn-strong', { 'is-current': current === 'home' }]} href="/" style="width:123px" aria-current={current === 'home' ? 'page' : undefined}>
       <span class="hn-label">HOME</span>
     </a>
@@ -22,16 +43,22 @@ const seats = [
     </a>
   </div>
 
-  <div class="hn-tr">
-    <a class:list={['hn-btn hn-hatch hn-strong', { 'is-current': current === 'about' }]} href="/about" aria-current={current === 'about' ? 'page' : undefined}>
+  <div class="hn-tr" id="hn-tr">
+    <a class:list={['hn-btn hn-hatch hn-strong', { 'is-current': current === 'about' }]} href="/about" aria-current={current === 'about' ? 'page' : undefined} aria-describedby="hn-note">
       <span class="hn-label">WHAT IS THIS?</span>
     </a>
+    <!-- written in by hand on hover of WHAT IS THIS? (script below) -->
+    <p class="hn-note" id="hn-note" data-write>{NOTE}</p>
   </div>
 
-  <div class="hn-br">
+  <div class:list={['hn-br', { 'hn-br-filter': seatMode === 'filter' }]}>
     <div class="hn-bar">SEATS</div>
-    <div class="hn-row">
-      {seats.map((s) => (
+    <div class="hn-row" role={seatMode === 'filter' ? 'group' : undefined} aria-label={seatMode === 'filter' ? 'Filter seats' : undefined}>
+      {seats.map((s) => seatMode === 'filter' ? (
+        <button type="button" class:list={['hn-btn hn-hatch', { 'is-current': seat === s.id }]} data-filter={s.id} aria-pressed={seat === s.id ? 'true' : 'false'} style={s.id === 'presidential' ? 'width:123px' : undefined}>
+          <span class="hn-label">{s.label}</span>
+        </button>
+      ) : (
         <a class:list={['hn-btn hn-hatch', { 'is-current': seat === s.id }]} href={s.href} style={s.id === 'presidential' ? 'width:123px' : undefined} aria-current={seat === s.id ? 'page' : undefined}>
           <span class="hn-label">{s.label}</span>
         </a>
@@ -40,6 +67,13 @@ const seats = [
   </div>
 </nav>
 
+<style is:global>
+  /* CC Wild Words (comic lettering) for the hand-written note */
+  @font-face { font-family: 'CC Wild Words'; src: url('/fonts/CCWildWordsRoman.woff2') format('woff2'), url('/fonts/CCWildWordsRoman.woff') format('woff'); font-weight: normal; font-style: normal; font-display: swap; }
+  @font-face { font-family: 'CC Wild Words'; src: url('/fonts/CCWildWordsItalic.woff2') format('woff2'), url('/fonts/CCWildWordsItalic.woff') format('woff'); font-weight: normal; font-style: italic; font-display: swap; }
+  @font-face { font-family: 'CC Wild Words'; src: url('/fonts/CCWildWordsBoldItalic.woff2') format('woff2'), url('/fonts/CCWildWordsBoldItalic.woff') format('woff'); font-weight: bold; font-style: italic; font-display: swap; }
+</style>
+
 <style>
   .hn { font-family: 'Inter', system-ui, sans-serif; }
   .hn-tl, .hn-tr, .hn-br { position: fixed; z-index: 20; display: flex; gap: 8px; }
@@ -47,6 +81,8 @@ const seats = [
   .hn-tr { right: 10.65vw; top: 15.97vh; }                /* right edge 1351 */
   .hn-br { right: 10.65vw; top: 75.1vh; flex-direction: column; width: 417px; } /* 934, 649 */
   .hn-row { display: flex; gap: 8px; }
+  .hn-br-filter { width: auto; }
+  button.hn-btn { font-family: inherit; cursor: pointer; margin: 0; }
 
   .hn-btn {
     position: relative; display: inline-flex; align-items: center; justify-content: center;
@@ -64,6 +100,39 @@ const seats = [
   }
   .hn-label { position: relative; z-index: 1; background: #fff; padding: 0 3px; box-shadow: 0 0 0 1px #fff; }
   .hn-tl .hn-hatch .hn-label { color: #00221b; }
+  .hn-tr { flex-direction: column; align-items: flex-end; }
+  /* hand-written note under WHAT IS THIS?; absolute so it never pushes the layout */
+  .hn-note {
+    position: absolute; top: 52px; right: 0; width: 300px; margin: 0; pointer-events: none;
+    font-family: 'CC Wild Words', 'Inter', sans-serif; font-size: 17px; line-height: 1.25; letter-spacing: 0.2px;
+    color: #0d0d0d; text-align: left;
+  }
+  :global(.hn-note .w) { white-space: nowrap; }
+  :global(.hn-note .c) { display: inline-block; clip-path: inset(-20% 100% -20% 0); }
+  .hn-menu { display: none; }
+  /* Phones (VACANT-SEAT 1332:1577, 393 × 852): logo left + MENU right, the top-row links fold into a panel under
+     MENU, the SEATS block shrinks and sits low over the grass. Hidden with visibility (not display) so the
+     hatching script can still measure the buttons. */
+  @media (max-width: 640px) {
+    .hn-menu {
+      display: inline-flex; position: fixed; z-index: 21; top: 11.03vh; right: 10.97vw;   /* 94, right edge 350 of 393 */
+      width: 101px; height: 38px; padding: 0 11px;
+      font-size: 15.68px; font-weight: 800; letter-spacing: -0.02em;
+    }
+    .hn-menu .hn-label { display: inline-flex; align-items: center; gap: 10px; }
+    .hn-menu-icon { display: block; overflow: visible; }
+    .hn-menu-icon line { stroke: #0d0d0d; stroke-width: 2; stroke-linecap: butt; }
+    .hn-tl, .hn-tr {
+      left: auto; right: 10.97vw; flex-direction: column; align-items: flex-end;
+      visibility: hidden; opacity: 0; transform: translateY(-6px);
+      transition: opacity 0.18s, transform 0.18s, visibility 0s 0.18s;
+    }
+    .hn-tl { top: calc(11.03vh + 46px); }
+    .hn-tr { top: calc(11.03vh + 46px + 96px); }
+    .hn.is-open .hn-tl, .hn.is-open .hn-tr { visibility: visible; opacity: 1; transform: none; transition: opacity 0.18s, transform 0.18s; }
+    .hn-note { display: none; }
+    .hn-br { top: auto; right: auto; left: 50%; bottom: 76px; transform: translateX(-50%) scale(0.645); transform-origin: 50% 100%; } /* 269 wide, buttons end at y 776 */
+  }
   :global(.hn-lines) { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   :global(.hn-lines line) { stroke: #0d0d0d; stroke-linecap: butt; }
 </style>
@@ -168,12 +237,97 @@ const seats = [
     return { play, full };
   }
 
+  const hatches = new Map<HTMLElement, ReturnType<typeof hatch>>();
   document.querySelectorAll<HTMLElement>('.hn .hn-hatch').forEach((btn, i) => {
     const h = hatch(btn, 1234 + i * 97);
-    if (btn.classList.contains('is-current')) { h.full(); return; }
-    btn.addEventListener('pointerenter', () => h.play('in'));
-    btn.addEventListener('pointerleave', () => h.play('out'));
-    btn.addEventListener('focus', () => h.play('in'));
-    btn.addEventListener('blur', () => h.play('out'));
+    hatches.set(btn, h);
+    if (btn.classList.contains('is-current')) h.full();
+    const cur = () => btn.classList.contains('is-current'); // checked live: filter buttons change which is current
+    btn.addEventListener('pointerenter', () => { if (!cur()) h.play('in'); });
+    btn.addEventListener('pointerleave', () => { if (!cur()) h.play('out'); });
+    btn.addEventListener('focus', () => { if (!cur()) h.play('in'); });
+    btn.addEventListener('blur', () => { if (!cur()) h.play('out'); });
   });
+  // phones: MENU toggles the top-row links; it stays hatched while open, and a tap outside closes it
+  const nav = document.querySelector<HTMLElement>('.hn');
+  const menu = document.querySelector<HTMLButtonElement>('.hn .hn-menu');
+  if (nav && menu) {
+    const setOpen = (open: boolean) => {
+      if (nav.classList.contains('is-open') === open) return;
+      nav.classList.toggle('is-open', open);
+      menu.classList.toggle('is-current', open);
+      menu.setAttribute('aria-expanded', open ? 'true' : 'false');
+      hatches.get(menu)?.play(open ? 'in' : 'out');
+    };
+    menu.addEventListener('click', () => setOpen(!nav.classList.contains('is-open')));
+    document.addEventListener('click', (e) => { if (!nav.contains(e.target as Node)) setOpen(false); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setOpen(false); });
+  }
+  // filter mode (stats page): clicking a SEATS button makes it the current one (hatched full) and tells the page
+  const filters = [...document.querySelectorAll<HTMLButtonElement>('.hn [data-filter]')];
+  const select = (id: string, notify = true) => {
+    for (const b of filters) {
+      const on = b.dataset.filter === id, was = b.classList.contains('is-current');
+      b.classList.toggle('is-current', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (on && !was) hatches.get(b)?.play('in');
+      if (!on && was) hatches.get(b)?.play('out');
+    }
+    if (notify) window.dispatchEvent(new CustomEvent('ras:seat-filter', { detail: id }));
+  };
+  filters.forEach((b) => b.addEventListener('click', () => { if (!b.classList.contains('is-current')) select(b.dataset.filter!); }));
+  window.addEventListener('ras:seat-filter-set', (e) => select((e as CustomEvent<string>).detail, false));
+
+  // The note under WHAT IS THIS? is written in letter by letter, like a pen moving left to right (a trim-path
+  // reveal per letter), with small pauses after commas and full stops. On leave it is wiped off faster, in the
+  // same direction.
+  const note = document.querySelector<HTMLElement>('.hn [data-write]');
+  const trigger = note?.parentElement?.querySelector<HTMLElement>('.hn-btn');
+  if (note && trigger) {
+    const text = note.textContent ?? '';
+    note.textContent = '';
+    const chars: { el: HTMLElement; at: number }[] = [];
+    const r = rand(77);
+    let t = 0;
+    for (const word of text.split(' ')) {
+      const w = document.createElement('span'); w.className = 'w';
+      for (const ch of word) {
+        const c = document.createElement('span'); c.className = 'c'; c.textContent = ch;
+        w.appendChild(c); chars.push({ el: c, at: t });
+        t += 5 + r() * 4;                                      // pen speed, a little uneven
+        if (ch === ',') t += 40; if (ch === '.') t += 70;      // the hand pauses at punctuation
+      }
+      note.appendChild(w); note.appendChild(document.createTextNode(' '));
+      t += 10;                                                 // pen hop between words
+    }
+    const WRITE = 40, WIPE = 30;                               // ms each letter takes to appear / go
+    const HIDDEN = 'inset(-20% 100% -20% 0)', SHOWN = 'inset(-20% 0% -20% 0)', GONE = 'inset(-20% 0% -20% 100%)';
+    const reduce = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let started = 0, writing = false;
+    const write = () => {
+      writing = true; started = performance.now();
+      for (const { el, at } of chars) {
+        el.getAnimations().forEach((a) => a.cancel());
+        if (reduce()) { el.style.clipPath = SHOWN; continue; }
+        el.style.clipPath = HIDDEN;
+        el.animate([{ clipPath: HIDDEN }, { clipPath: SHOWN }], { duration: WRITE, delay: at, easing: 'cubic-bezier(0,0,0,1)', fill: 'forwards' });
+      }
+    };
+    const wipe = () => {
+      if (!writing) return;
+      writing = false;
+      const elapsed = performance.now() - started;
+      let k = 0;
+      for (const { el, at } of chars) {
+        el.getAnimations().forEach((a) => a.cancel());
+        if (at > elapsed || reduce()) { el.style.clipPath = HIDDEN; continue; }  // never written: just keep hidden
+        el.style.clipPath = HIDDEN;
+        el.animate([{ clipPath: SHOWN }, { clipPath: GONE }], { duration: WIPE, delay: k++ * 3, easing: 'cubic-bezier(1,0,1,1)', fill: 'backwards' });
+      }
+    };
+    trigger.addEventListener('pointerenter', write);
+    trigger.addEventListener('pointerleave', wipe);
+    trigger.addEventListener('focus', write);
+    trigger.addEventListener('blur', wipe);
+  }
 </script>

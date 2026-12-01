@@ -21,7 +21,9 @@ export const prerender = false; // countdown target comes from the live INEC cal
     <a class="logo" href="/" aria-label="Vacant Seat home"><img src="/vacant-seat-logo.svg" alt="Vacant Seat" width="132" height="66" /></a>
     <!-- Headline (VACANT-SEAT 1171:2561): PP Nikkei Journal Ultrabold 84px at 1512 wide, x 158, top 527 of 864 -->
     <HatchNav current="home" seat="presidential" />
-    <h1 class="headline">There’s<br />only one<br />seat left.</h1>
+    <h1 class="headline">we must stand<br /> for who we want<br />to take the seat.</h1>
+    <!-- Art-only view for video capture: add ?art to the address to hide the logo, headline and all buttons -->
+    <script is:inline>if (new URLSearchParams(location.search).has('art')) document.documentElement.classList.add('art-only');</script>
   </body>
 </html>
 <style is:global>
@@ -31,18 +33,29 @@ export const prerender = false; // countdown target comes from the live INEC cal
     font-weight: 800; font-style: normal; font-display: swap;
   }
   body { background: #f2f2f0; }
+  html.art-only .logo, html.art-only .headline, html.art-only .hn, html.art-only astro-dev-toolbar { display: none !important; }
   .headline {
     position: fixed; z-index: 10; margin: 0; pointer-events: none;
     left: 10.45vw;                      /* 158 / 1512 */
-    top: 61.03vh;                       /* 527 / 864 */
+    bottom: calc(24.9vh - 88px);        /* baseline on the bottom of the seat buttons (HatchNav .hn-br: top 75.1vh + 41 + 8 + 39 px), VACANT-SEAT 1332:1396 */
     white-space: nowrap;
     font-family: 'PP Nikkei Journal', var(--font-display), sans-serif; font-weight: 800; font-style: normal;
-    font-size: clamp(44px, 5.557vw, 112px); /* 84.03 / 1512 */
+    font-size: clamp(44px, 4vw, 112px); /* 84.03 / 1512 */
     line-height: 0.831; letter-spacing: -0.02em; /* -1.68px at 84px */
     text-transform: uppercase; color: #fff;
     text-box: trim-both cap alphabetic;
   }
-  .logo { position: fixed; top: 13.16vh; left: 50%; transform: translateX(-50%); z-index: 10;
-          width: clamp(96px, 8.7vw, 160px); line-height: 0; }
+  .logo { position: fixed; top: calc(12.08vh + 20px); left: 52.41vw; transform: translate(-50%, -50%); /* centre x 792.5 of 1512: middle of the box in 1332:1453 */ z-index: 10; /* centred on the nav row (top 12.08vh below, 40px tall), VACANT-SEAT 1332:1448 */
+          width: clamp(77px, 6.96vw, 128px); /* 80% of 96px / 8.7vw / 160px */ line-height: 0; }
   .logo img { width: 100%; height: auto; display: block; }
+  /* home only: top nav row raised to y 99.75 of 826 (VACANT-SEAT 1332:1464); /stats keeps HatchNav's 15.97vh */
+  @media (min-width: 641px) { body .hn-tl.hn-tl, body .hn-tr.hn-tr { top: 12.08vh; } } /* doubled class to outrank HatchNav's scoped rule */
+  /* Phones (VACANT-SEAT 1332:1577, 393 × 852): logo top left, headline centred in black above the chair */
+  @media (max-width: 640px) {
+    .logo { top: 11.03vh; left: 13.87vw; transform: none; width: 77px; }        /* 54.5, 94; 77 × 38.7 */
+    .headline {
+      left: 50%; right: auto; bottom: auto; top: 29.26vh; transform: translateX(-50%); /* cap top at 249 of 852 */
+      font-size: 8.22vw; color: #000; text-align: center;                         /* 32.3 px at 393 */
+    }
+  }
 </style>

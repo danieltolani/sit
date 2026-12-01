@@ -32,6 +32,8 @@ const config = sceneConfig(preset, overrides);
   import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
   import { GroundData, createGrass } from '../lib/grass';
   import { Footsteps } from '../lib/footsteps';
+  import { Butterflies } from '../lib/butterflies';
+  import { Flowers } from '../lib/flowers';
   import { rigChairLanding } from '../lib/chair-landing';
   import { newsprintMaterial, addOutline } from '../lib/newsprint';
   import { MOVER, footTravel, ringPath, withRingPath } from '../lib/dance-path';
@@ -144,6 +146,179 @@ const config = sceneConfig(preset, overrides);
     chairRig.position.set(cfg.chair.x, 0, cfg.chair.z);
     if (cfg.chair.style === 'newsprint') addOutline(chair, 0.012 / cfg.chair.scale);
 
+    let figTick = (_t: number) => {};
+    const figFreeze = new URLSearchParams(location.search).has('figt') ? Number(new URLSearchParams(location.search).get('figt')) : null; // ?figt=2 freezes the person at 2 s (for checking poses)
+    // A person standing off to the left, unseen: a real cast shadow. The body is never drawn (no colour, no depth);
+    // a second light from the front left gets the person's shadow and nothing else, and the sun ignores the person,
+    // so the chair and grass darken where the person blocks it (the newsprint shading turns that into hatching).
+    if (cfg.shadowFigure) {
+      const sf = cfg.shadowFigure;
+      const from = new THREE.Vector3(...(sf.from ?? [-0.6, 0.5, 1])).normalize();
+      const show = location.search.includes('showfig'); // ?showfig draws the person in red, for placing them
+      const body = show ? new THREE.MeshBasicMaterial({ color: 0xff3020 }) : new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+      const skip = new THREE.Matrix4().makeScale(0, 0, 0);
+      let figCam: THREE.Camera | null = null;
+      const ghost = (root: THREE.Object3D) => root.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        m.material = body; m.castShadow = true; m.receiveShadow = false; m.frustumCulled = false;
+        m.onBeforeShadow = (_r, ob, _c, sc) => { if (sc !== figCam) ob.modelViewMatrix.copy(skip); }; // only in the person's light
+      });
+      // a real figure (the site's dancer model) wearing Wole's fedora
+      const [personGltf, fedoraGltf, walkGltf] = await Promise.all([loader.loadAsync(host.dataset.model!), loader.loadAsync('/models/hat-fedora.glb'), loader.loadAsync(sf.walk ?? '/models/walk-think.glb')]);
+      const person = clone(personGltf.scene);
+      const fig = new THREE.Group(); fig.add(person);
+      ghost(person);
+      const bone = (n: string) => person.getObjectByName(n) as THREE.Object3D | undefined;
+      person.updateMatrixWorld(true);
+      const head0 = bone('CC_Base_Head')?.getWorldPosition(new THREE.Vector3()).y ?? 1.6; // head joint ≈ 92% of the height
+      person.scale.multiplyScalar((sf.height * 0.92) / head0);
+      const arm = { head: bone('CC_Base_Head') };
+      const seat = new THREE.Vector3(cfg.chair.x, 0, cfg.chair.z);
+      const flat = new THREE.Vector3(from.x, 0, from.z).normalize();
+      // Walks up to the chair, stands, backs away, stands, and loops (a real walk clip; played backwards on the way out).
+      const mixer = new THREE.AnimationMixer(person);
+      const walk = mixer.clipAction(walkGltf.animations[0]); walk.play();
+      const REACH = sf.reach ?? 1.6;
+      const STRIDE = 0.75;                 // the clip's own walking speed (m/s): legs play at real speed at this pace
+      const CREEP = sf.creep ?? 0.32;      // approach speed (m/s): slow and deliberate
+      const BACK = 0.55;                   // backing away is a little quicker
+      const IN = REACH / CREEP, PAUSE = 1.1, LINGER = 3.2, OUT = REACH / BACK, AWAY = 1.8;
+      // stopAt < 1: he only comes part of the way (his shadow never reaches the chair), stops, waits, then backs off
+      const STOP = sf.stopAt ?? 1, HOLD = sf.hold ?? 2.6;
+      const LOOP = STOP < 1 ? IN * STOP + HOLD + OUT * STOP + AWAY : IN + PAUSE + LINGER + OUT + AWAY;
+      const ease = (x: number) => x * x * (3 - 2 * x);
+      // creep in, stop halfway (hesitate), creep the rest, linger at the chair, back off, wait out of frame
+      const place = (time: number) => {                          // 0..1: 0 = far, 1 = at the chair
+        let c = ((time % LOOP) + LOOP) % LOOP, u = 0;
+        const half = IN / 2;
+        if (STOP < 1) {                                          // creep in, stop short, wait, back off, wait away
+          if (c < IN * STOP) u = STOP * ease(c / (IN * STOP));
+          else if ((c -= IN * STOP) < HOLD) u = STOP;
+          else if ((c -= HOLD) < OUT * STOP) u = STOP * (1 - ease(c / (OUT * STOP)));
+          else u = 0;
+        } else if (c < half) u = 0.5 * ease(c / half);
+        else if ((c -= half) < PAUSE) u = 0.5;
+        else if ((c -= PAUSE) < half) u = 0.5 + 0.5 * ease(c / half);
+        else if ((c -= half) < LINGER) u = 1;
+        else if ((c -= LINGER) < OUT) u = 1 - ease(c / OUT);
+        else u = 0;
+        fig.position.copy(seat).addScaledVector(flat, sf.dist + REACH * (1 - u));
+        return u;
+      };
+      let lastT = 0, lastU = place(0);
+      fig.lookAt(seat);
+      figTick = (time: number) => {
+        const dt = Math.min(0.1, Math.max(0, time - lastT)); lastT = time;
+        const u = place(time);
+        const v = dt > 0 ? ((u - lastU) * REACH) / dt : 0; lastU = u;   // signed speed: + towards the chair
+        walk.timeScale = THREE.MathUtils.clamp(v / STRIDE, -1.2, 1.2); // slow pace = slow, heavy steps    // legs follow the travel; still when standing
+        mixer.update(dt);
+      };
+      // mode 'sit': seated on the chair, stands, turns, walks away, waits, walks back, turns, sits. The sitting
+      // and rising are posed bone by bone (the model has no sit clip) and blended into the walk clip.
+      if (sf.mode === 'sit') {
+        const B = {
+          hip: bone('CC_Base_Hip'), lt: bone('CC_Base_L_Thigh'), rt: bone('CC_Base_R_Thigh'), lc: bone('CC_Base_L_Calf'), rc: bone('CC_Base_R_Calf'),
+          lf: bone('CC_Base_L_Foot'), rf: bone('CC_Base_R_Foot'), lu: bone('CC_Base_L_Upperarm'), ru: bone('CC_Base_R_Upperarm'),
+          la: bone('CC_Base_L_Forearm'), ra: bone('CC_Base_R_Forearm'), sp: bone('CC_Base_Spine01'), hd: bone('CC_Base_Head'),
+        };
+        const bindQ = new Map<THREE.Object3D, THREE.Quaternion>();
+        Object.values(B).forEach((b) => b && bindQ.set(b, b.quaternion.clone()));
+        const hip0 = B.hip ? B.hip.position.clone() : new THREE.Vector3();
+        const X = new THREE.Vector3(1, 0, 0), Zb = new THREE.Vector3(0, 0, 1), tq = new THREE.Quaternion(), oq = new THREE.Quaternion();
+        const D2R = THREE.MathUtils.degToRad;
+        const sx = sf.sitAxis ?? 1;                                   // flips the leg bend if the rig bends the other way
+        // target rotation for a bone = its rest rotation turned about its own X (bend) and Z (arms in) axes
+        const target = (b: THREE.Object3D | undefined, bendDeg: number, inDeg = 0) => {
+          if (!b) return null;
+          tq.copy(bindQ.get(b)!).multiply(oq.setFromAxisAngle(X, D2R(bendDeg)));
+          if (inDeg) tq.multiply(oq.setFromAxisAngle(Zb, D2R(inDeg)));
+          return tq.clone();
+        };
+        // full pose for a sit amount (0 standing, 1 seated), breathing on top
+        const pose = (sit: number, time: number) => {
+          const br = Math.sin(time * 1.6) * 0.8 * sit;
+          return [
+            [B.lt, target(B.lt, -sx * 88 * sit)], [B.rt, target(B.rt, -sx * 88 * sit)],
+            [B.lc, target(B.lc, sx * 92 * sit)], [B.rc, target(B.rc, sx * 92 * sit)],
+            [B.lu, target(B.lu, 10 * sit, -74)], [B.ru, target(B.ru, 10 * sit, 74)],
+            [B.la, target(B.la, -40 * sit)], [B.ra, target(B.ra, -40 * sit)],
+            [B.sp, target(B.sp, (6 + br) * sit)], [B.hd, target(B.hd, -4 * sit + br * 0.5)],
+          ] as [THREE.Object3D | undefined, THREE.Quaternion | null][];
+        };
+        // where things are: the chair's facing (it was turned by chair.turn), seat height, and the way out
+        const cy = D2R(cfg.chair.turn);
+        const fwd = new THREE.Vector3(Math.sin(cy), 0, Math.cos(cy));     // the chair's front: the way the seated person faces
+        const seatH = (sf.seatHeight ?? 0.42) * (cfg.chair.scale / 0.9);
+        const seatPos = seat.clone().addScaledVector(fwd, -(sf.seatBack ?? 0.3));   // hips back over the seat
+        const standPos = seat.clone().addScaledVector(fwd, 0.3);
+        const out = new THREE.Vector3().copy(flat).negate().multiplyScalar(-1);   // towards the light, off to the left
+        const farPos = standPos.clone().addScaledVector(out, REACH);
+        const yawOf = (d: THREE.Vector3) => Math.atan2(d.x, d.z) + Math.PI + (sf.sitFlip ? Math.PI : 0); // the model faces -z
+        const yawSit = yawOf(fwd), yawOut = yawOf(out), yawIn = yawOf(out.clone().negate());
+        const turnTo = (a: number, b: number, k: number) => { let d = b - a; d = Math.atan2(Math.sin(d), Math.cos(d)); return a + d * k; };
+        const SIT = sf.sitHold ?? 4, RISE = 1.6, TURN = 1.3, WALK = REACH / (sf.creep ?? 0.32) * 0.7, WAIT = 1.6;
+        const SLOOP = 2 * (RISE + TURN + WALK) + SIT + WAIT;
+        const hipScale = person.scale.y;
+        let lastS = 0, lastPos = seatPos.clone();
+        figTick = (time: number) => {
+          const dt = Math.min(0.1, Math.max(0, time - lastS)); lastS = time;
+          let c = ((time % SLOOP) + SLOOP) % SLOOP;
+          let sit = 0, w = 1, yaw = yawSit; const pos = new THREE.Vector3();
+          // seated -> rise -> turn -> walk out -> wait -> walk in -> turn -> sit
+          if (c < SIT) { sit = 1; pos.copy(seatPos); }
+          else if ((c -= SIT) < RISE) { const k = ease(c / RISE); sit = 1 - k; pos.lerpVectors(seatPos, standPos, k); }
+          else if ((c -= RISE) < TURN) { const k = ease(c / TURN); pos.copy(standPos); yaw = turnTo(yawSit, yawOut, k); w = 1 - 0.6 * k; }
+          else if ((c -= TURN) < WALK) { const k = ease(c / WALK); pos.lerpVectors(standPos, farPos, k); yaw = yawOut; w = Math.max(0, 0.4 - c * 0.8); }
+          else if ((c -= WALK) < WAIT) { pos.copy(farPos); yaw = yawIn; w = 0; }
+          else if ((c -= WAIT) < WALK) { const k = ease(c / WALK); pos.lerpVectors(farPos, standPos, k); yaw = yawIn; w = Math.min(0.4, Math.max(0, (c - (WALK - 0.5)) * 0.8)); }
+          else if ((c -= WALK) < TURN) { const k = ease(c / TURN); pos.copy(standPos); yaw = turnTo(yawIn, yawSit, k); w = 0.4 + 0.6 * k; }
+          else { c -= TURN; const k = ease(c / RISE); sit = k; pos.lerpVectors(standPos, seatPos, k); }
+          const speed = dt > 0 ? pos.distanceTo(lastPos) / dt : 0; lastPos.copy(pos);
+          walk.timeScale = THREE.MathUtils.clamp(speed / STRIDE, 0, 1.2) + (w > 0 && w < 1 ? 0.15 : 0); // shuffling feet while turning
+          mixer.update(dt);
+          fig.position.copy(pos); fig.rotation.set(0, yaw, 0);
+          // lay the posed bones over the clip by w
+          for (const [b, q] of pose(sit, time)) if (b && q) b.quaternion.slerp(q, w);
+          if (B.hip) {   // drop the hips onto the seat, a little back
+            const down = (hip0.z - seatH / hipScale) * sit;
+            B.hip.position.z = THREE.MathUtils.lerp(B.hip.position.z, hip0.z - down, w);
+            B.hip.position.y = THREE.MathUtils.lerp(B.hip.position.y, hip0.y + 0.08 * sit, w);
+            if (w > 0) B.hip.quaternion.slerp(bindQ.get(B.hip)!, w);
+          }
+        };
+        figTick(0);
+      }
+      scene.add(fig);
+      if (arm.head) {  // the fedora, sized to the head and riding on the head bone
+        const hat = fedoraGltf.scene; ghost(hat);
+        const hb = new THREE.Box3().setFromObject(hat).getSize(new THREE.Vector3());
+        hat.scale.multiplyScalar((0.36 * sf.height / 1.75) / Math.max(hb.x, hb.z));
+        scene.add(hat); scene.updateMatrixWorld(true);
+        const hc = new THREE.Box3().setFromObject(hat), top = arm.head.getWorldPosition(new THREE.Vector3());
+        hat.position.add(new THREE.Vector3(top.x - (hc.min.x + hc.max.x) / 2, top.y + 0.1 * sf.height / 1.75 - hc.min.y, top.z - (hc.min.z + hc.max.z) / 2));
+        arm.head.attach(hat);
+      }
+      const figLight = new THREE.DirectionalLight(0xffffff, sf.light ?? 0.9);
+      figLight.position.copy(seat).addScaledVector(from, 8);
+      figLight.target.position.copy(seat); scene.add(figLight.target);
+      figLight.castShadow = true;
+      figLight.shadow.mapSize.set(2048, 2048);
+      Object.assign(figLight.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, near: 0.5, far: 16 });
+      figLight.shadow.radius = sf.blur ?? 1.2; figLight.shadow.blurSamples = 16; // softness of his shadow edge (was 2.5)
+      figLight.shadow.bias = -0.0004; figLight.shadow.normalBias = 0.02;
+      figCam = figLight.shadow.camera;
+      // nothing else casts into the person's light (no second chair shadow)
+      chair.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) m.onBeforeShadow = (_r, ob, _c, sc) => { if (sc === figCam) ob.modelViewMatrix.copy(skip); }; });
+      scene.add(figLight);
+      // Shadow only: an equal, opposite light with no shadow cancels the person's light wherever it lands, so the
+      // chair and grass keep the sun's original shading and the only change is the dark where the person blocks it.
+      const cancel = new THREE.DirectionalLight(0xffffff, -(sf.light ?? 0.9));
+      cancel.position.copy(figLight.position); cancel.target = figLight.target;
+      scene.add(cancel);
+    }
+
     // A hat resting on the seat (Wole's fedora). It rides inside the chair rig and lands late (secondary motion).
     if (cfg.hat && hatGltf) {
       const hatCfg = cfg.hat;
@@ -157,20 +332,31 @@ const config = sceneConfig(preset, overrides);
       hat.scale.setScalar(hatCfg.scale);
       hat.rotation.set(THREE.MathUtils.degToRad(hatCfg.tilt ?? 0), THREE.MathUtils.degToRad(hatCfg.turn ?? 0), 0);
       const pr = renderer.getPixelRatio();
-      const crown = newsprintMaterial({ paper: '#F4EDD8', light: '#C9BE9C', mid: '#8A7E5E', dark: '#3A3020' }, pr);
-      const band = newsprintMaterial({ paper: '#7A5A44', light: '#5A3F2E', mid: '#3A281C', dark: '#1C120C' }, pr);
+      const isCap = hatCfg.look === 'cap';
+      // cap: the highlight red (#F72F2F) as the only colour, logo in paper white; fedora: straw + brown band
+      const crown = isCap
+        ? newsprintMaterial({ paper: '#F72F2F', light: '#D82424', mid: '#8E1414', dark: '#3A0808' }, pr)
+        : newsprintMaterial({ paper: '#F4EDD8', light: '#C9BE9C', mid: '#8A7E5E', dark: '#3A3020' }, pr);
+      const band = isCap
+        ? newsprintMaterial({ paper: '#FFFFFF', light: '#F2F2F0', mid: '#C9C6BE', dark: '#55524B' }, pr)
+        : newsprintMaterial({ paper: '#7A5A44', light: '#5A3F2E', mid: '#3A281C', dark: '#1C120C' }, pr);
       hat.traverse((o) => {
         const m = o as THREE.Mesh;
         if (!m.isMesh) return;
         m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
-        m.material = /Cinta|Cube/i.test(m.name + (m.parent?.name ?? '')) ? band : crown;
+        m.material = (isCap ? /Logo|Stitch/i : /Cinta|Cube/i).test(m.name + (m.parent?.name ?? '')) ? band : crown;
       });
-      addOutline(hat, 0.006);
+      if (isCap) {
+        // outline only the cap body: on the thin stitch and logo threads an ink shell swallows them in black
+        const body: THREE.Object3D[] = [];
+        hat.traverse((o) => { if ((o as THREE.Mesh).isMesh && !/Logo|Stitch/i.test(o.name)) body.push(o); });
+        body.forEach((o) => addOutline(o, 0.006));
+      } else addOutline(hat, 0.006);
       holder.add(hat);
       scene.add(chairRig); // world matrices need the rig in the scene before the hat is handed over
       chairRig.updateMatrixWorld(true);
       const hatBox = new THREE.Box3().setFromObject(hat).getSize(new THREE.Vector3());
-      landing.fallHat(hat, scene, Math.max(hatBox.x, hatBox.z) / 2, camera.position.clone());
+      if (hatCfg.fall !== false) landing.fallHat(hat, scene, Math.max(hatBox.x, hatBox.z) / 2, camera.position.clone());
     }
     scene.add(chairRig);
     figPos[COUNT].set(cfg.chair.x, cfg.chair.z);
@@ -319,12 +505,17 @@ const config = sceneConfig(preset, overrides);
         const half = (cfg.persp.sensor ?? 36) / 2 / cfg.persp.lens;
         persp.aspect = aspect;
         persp.fov = THREE.MathUtils.radToDeg(2 * Math.atan(aspect >= 1 ? half / aspect : half));
+        const pm = cfg.fit.mobile && matchMedia('(max-width: 640px)').matches ? cfg.fit.mobile : null; // phone framing
+        persp.zoom = pm?.zoom ?? 1;
+        if (pm?.shift) persp.setViewOffset(w, h, 0, -pm.shift * h, w, h); else persp.clearViewOffset();
         persp.updateProjectionMatrix();
       } else {
-        const viewH = cfg.fit.height ?? Math.max(cfg.fit.minHeight, needW / (w / h)); // fit.height: frame by height
+        const mob = cfg.fit.mobile && matchMedia('(max-width: 640px)').matches ? cfg.fit.mobile : null; // phone framing
+        const viewH = mob?.height ?? cfg.fit.height ?? Math.max(cfg.fit.minHeight, needW / (w / h)); // fit.height: frame by height
+        const lift = mob?.lift ?? cfg.fit.lift;
         const viewW = viewH * (w / h);
         ortho.left = -viewW / 2; ortho.right = viewW / 2;
-        ortho.top = viewH / 2 + cfg.fit.lift; ortho.bottom = -viewH / 2 + cfg.fit.lift;
+        ortho.top = viewH / 2 + lift; ortho.bottom = -viewH / 2 + lift;
         ortho.updateProjectionMatrix();
       }
       placeLabel(w, h);
@@ -338,6 +529,13 @@ const config = sceneConfig(preset, overrides);
     document.addEventListener('ras:go', () => { stopped = false; });
 
     const footsteps = (cfg.footsteps ? [cfg.footsteps].flat() : []).map((o) => new Footsteps(ground, o));
+    // butterflies fluttering round the seat
+    const butterflies = cfg.butterflies?.count ? new Butterflies(new THREE.Vector3(cfg.chair.x, 0, cfg.chair.z), cfg.butterflies) : null;
+    if (butterflies) { scene.add(butterflies.group); butterflies.update(0); }
+    if (new URLSearchParams(location.search).has('debug3d')) (window as any).__ras = { camera, scene, THREE }; // dev: lets the console project screen points onto the grass
+    // daisies standing up out of the grass
+    const flowers = cfg.flowers?.count ? new Flowers(new THREE.Vector3(cfg.chair.x, 0, cfg.chair.z), cfg.flowers) : null;
+    if (flowers) { scene.add(flowers.group); flowers.update(0, camera); }
     const clock = new THREE.Clock();
     let t = 0;
     renderer.setAnimationLoop(() => {
@@ -347,6 +545,9 @@ const config = sceneConfig(preset, overrides);
         if (!stopped) walkers.forEach((w) => { w.mixer.update(dt); w.groove.apply(t); figPos[w.i].set(w.fig.position.x, w.fig.position.z); }); // the clip moves them, the groove adds the bounce
         t += dt;
         grass.setTime(t);
+        figTick(figFreeze ?? t);
+        butterflies?.update(t);
+        flowers?.update(t, camera);
         if (!stopped) footsteps.forEach((w) => w.update(dt));
         landing.update(dt);
         if (walkers.length) {

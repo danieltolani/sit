@@ -1,0 +1,304 @@
+---
+// Stats: how the country's elective seats are populated. First view: every seat on the 2027 ballot as a chair
+// (layout from VACANT-SEAT 1247:1826 "Governors": a ragged cloud of small chairs on deep green, dense in the
+// middle and scattering out at the edges). The SEATS buttons filter by office; chairs that leave animate out
+// and the rest regroup. Later: colour by party, more stat views (LGA etc.).
+import '../styles/global.css';
+import HatchNav from '../components/HatchNav.astro';
+import { electiveSeats, seatKinds } from '../data/elective-seats';
+import { MAP_W, MAP_H, OUTLINES, POINTS } from '../data/ng-map';
+const seats = electiveSeats().map((s) => ({ id: s.id, k: s.kind, st: s.state ?? null, c: s.colour ?? null, code: s.code, n: s.n }));
+const map = { w: MAP_W, h: MAP_H, outlines: OUTLINES, points: POINTS };
+const valid = ['all', ...seatKinds.map((k) => k.id)];
+const q = Astro.url.searchParams.get('seat') ?? 'all';
+const initial = valid.includes(q) ? q : 'all';
+export const prerender = false;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <link rel="icon" href="/favicon.svg" />
+    <title>Stats — Vacant Seat</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;700&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <canvas class="field" aria-label="Map of Nigeria made of chairs, one per seat. Drag to move around."></canvas>
+    <div class="fade" aria-hidden="true"></div>
+    <a class="logo" href="/" aria-label="Vacant Seat home"><img src="/vacant-seat-logo.svg" alt="Vacant Seat" width="132" height="66" /></a>
+    <HatchNav current="stats" seat={initial} seatMode="filter" />
+    <div class="count" aria-live="polite">
+      <span class="count-n" data-count>0</span>
+      <span class="count-l" data-label>Seats on the 2027 ballot</span>
+    </div>
+    <script type="application/json" id="seat-data" set:html={JSON.stringify({ seats, kinds: seatKinds, initial, map })} />
+  </body>
+</html>
+
+<style is:global>
+  @font-face {
+    font-family: 'PP Nikkei Journal';
+    src: url('/fonts/PPNikkeiJournal-Ultrabold.woff2') format('woff2'), url('/fonts/PPNikkeiJournal-Ultrabold.woff') format('woff');
+    font-weight: 800; font-style: normal; font-display: swap;
+  }
+  body { background: #013c22; overflow: hidden; }
+  .field { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; cursor: grab; touch-action: none; }
+  .field.is-dragging { cursor: grabbing; }
+  /* the floor fades out at the screen edges */
+  .fade { position: fixed; inset: 0; pointer-events: none; z-index: 5;
+          background: radial-gradient(ellipse 75% 70% at 50% 50%, rgba(1, 60, 34, 0) 55%, rgba(1, 60, 34, 0.85) 88%, #013c22 100%); }
+  .logo { position: fixed; top: 13.16vh; left: 50%; transform: translateX(-50%); z-index: 10;
+          width: clamp(96px, 8.7vw, 160px); line-height: 0; }
+  .logo img { width: 100%; height: auto; display: block; filter: brightness(0) invert(1); } /* white on the dark green */
+  /* seat count, bottom left, lined up with the SEATS bar on the right */
+  .count { position: fixed; z-index: 10; left: 10.45vw; top: 75.1vh; display: flex; flex-direction: column; gap: 10px; color: #fff; pointer-events: none; }
+  .count-n { font-family: 'PP Nikkei Journal', var(--font-display), sans-serif; font-weight: 800; font-size: clamp(40px, 4.4vw, 84px);
+             line-height: 0.83; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .count-l { font-family: 'Inter', system-ui, sans-serif; font-size: 12px; font-weight: 500; letter-spacing: 0.72px; text-transform: uppercase; opacity: 0.85; }
+</style>
+
+<script>
+  type Kind = 'presidential' | 'gov' | 'senate' | 'reps' | 'assembly';
+  type Raw = { id: string; k: Kind; st: string | null; c: string | null; code: string; n: number };
+  const data = JSON.parse(document.getElementById('seat-data')!.textContent!) as {
+    seats: Raw[]; kinds: { id: Kind; label: string; count: number }[]; initial: string;
+    map: { w: number; h: number; outlines: Record<string, string[]>; points: Record<string, Record<string, [number, number][]>> };
+  };
+
+  // ---- look -------------------------------------------------------------------------------------------
+  const CHAIR = '#89EEA1';            // one colour for now; per-seat colour (party) comes later via seat.c
+  const LABELS: Record<string, string> = {
+    all: 'Seats on the 2027 ballot', presidential: 'Presidential seat', gov: 'Governorship seats (28 states)',
+    senate: 'Senate seats', reps: 'House of Reps seats', assembly: 'State House of Assembly seats',
+  };
+
+  // ---- timing (ms) ------------------------------------------------------------------------------------
+  // exits are quicker than entries; chairs already on screen move with a strong in-out
+  const EXIT = 300, EXIT_SPREAD = 260;
+  const MOVE = 760, MOVE_AT = 200, MOVE_SPREAD = 140;
+  const ENTER = 560, ENTER_AT = 380, ENTER_SPREAD = 420;
+  const easeIn = (t: number) => t * t * t;                                         // slow start, fast exit
+  const easeOut = (t: number) => 1 - Math.pow(1 - t, 4);                           // fast start, long settle
+  const easeInOut = (t: number) => (t < 0.5 ? 16 * t ** 5 : 1 - Math.pow(-2 * t + 2, 5) / 2);
+
+  function rand(seed: number) { return () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; }; }
+
+  const canvas = document.querySelector<HTMLCanvasElement>('.field')!;
+  const ctx = canvas.getContext('2d')!;
+  let W = 0, H = 0, DPR = 1;
+
+  // ---- sprite: the monobloc rendered from the site's chair model, tinted per colour --------------------
+  const sprite = new Image();
+  sprite.src = '/img/chair-icon.png';
+  const tints = new Map<string, HTMLCanvasElement>();
+  function tinted(colour: string) {
+    let c = tints.get(colour);
+    if (c) return c;
+    c = document.createElement('canvas');
+    c.width = sprite.naturalWidth; c.height = sprite.naturalHeight;
+    const g = c.getContext('2d')!;
+    g.drawImage(sprite, 0, 0);
+    g.globalCompositeOperation = 'multiply'; g.fillStyle = colour; g.fillRect(0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'destination-in'; g.drawImage(sprite, 0, 0);
+    tints.set(colour, c);
+    return c;
+  }
+
+  // ---- seats ------------------------------------------------------------------------------------------
+  type Seat = Raw & {
+    rank: number; on: boolean;
+    x: number; y: number; s: number; a: number;                          // now: spot on the map (map units), chair height (map units), alpha
+    fx: number; fy: number; fs: number; fa: number;                      // animation start
+    tx: number; ty: number; ts: number; ta: number;                      // animation target
+    t0: number; dur: number; ease: (t: number) => number; drop: number; dropNow?: number;
+  };
+  const r0 = rand(20270116);
+  const seats: Seat[] = data.seats.map((d) => ({ ...d, rank: r0(), on: false, x: 0, y: 0, s: 0, a: 0, fx: 0, fy: 0, fs: 0, fa: 0, tx: 0, ty: 0, ts: 0, ta: 0, t0: 0, dur: 1, ease: easeOut, drop: 0 }));
+  const byRank = [...seats].sort((p, q) => p.rank - q.rank);
+
+  let filter = data.initial;
+  const matches = (s: Seat, f: string) => f === 'all' || s.k === f;
+
+  // ---- the floor: Nigeria as a close-up floor (VACANT-SEAT 1250:1958, tilted back rotateX 38.5°), bigger than the
+  // screen and draggable, like the map behind norebase.com's client logos. Chairs live in map space (744 × 600) and
+  // are projected every frame, so dragging just moves the camera ----------------------------------------------
+  const TILT = (38.5 * Math.PI) / 180, PERSP = 900;           // perspective distance, in map units
+  const ZOOM = 2.3;                                           // × the size at which the whole map fits the screen
+  // chair height in map units before perspective: fewer chairs → bigger chairs
+  const CHAIR_ON_FLOOR: Record<string, number> = { presidential: 60, gov: 34, senate: 26, reps: 19, assembly: 13, all: 10 };
+  const SHOW_FLOOR = true;                                    // faint state borders under the chairs
+  const outlines = Object.values(data.map.outlines).flat().map((r) => {
+    const v = r.split(' ').map(Number); const pts: [number, number][] = [];
+    for (let i = 0; i < v.length; i += 2) pts.push([v[i], v[i + 1]]);
+    return pts;
+  });
+  const raw = (mx: number, my: number) => {
+    const u = mx - data.map.w / 2, v = my - data.map.h / 2, z = v * Math.sin(TILT), k = PERSP / (PERSP - z);
+    return { x: u * k, y: v * Math.cos(TILT) * k, k };
+  };
+  const corners = [raw(0, 0), raw(data.map.w, 0), raw(0, data.map.h), raw(data.map.w, data.map.h)];
+  const B = { minX: Math.min(...corners.map((c) => c.x)), maxX: Math.max(...corners.map((c) => c.x)),
+              minY: Math.min(...corners.map((c) => c.y)), maxY: Math.max(...corners.map((c) => c.y)) };
+  let S = 1, panX = 0, panY = 0;                              // scale (px per map unit) and camera offset (px)
+  function fitScale() { S = Math.min((W * 0.8) / (B.maxX - B.minX), (H * 0.6) / (B.maxY - B.minY)) * ZOOM; }
+  // keep at least part of the country on screen
+  function clampPan() {
+    const mx = ((B.maxX - B.minX) * S) / 2, my = ((B.maxY - B.minY) * S) / 2;
+    panX = Math.max(-mx, Math.min(mx, panX)); panY = Math.max(-my, Math.min(my, panY));
+  }
+  function project(mx: number, my: number, h = 0) {
+    const r = raw(mx, my);
+    const ox = W / 2 - ((B.minX + B.maxX) / 2) * S + panX, oy = H / 2 - ((B.minY + B.maxY) / 2) * S + panY;
+    return { x: ox + r.x * S, y: oy + r.y * S, size: h * r.k * S };
+  }
+  let floorA = 0, floorFrom = 0, floorTo = 0, floorT0 = 0;
+
+  // targets in map space: x/y = the chair's spot, s = its height in map units
+  function targets(f: string) {
+    const h = CHAIR_ON_FLOOR[f] ?? 19;
+    const list = byRank.filter((s) => matches(s, f));
+    // per state: in ALL every kind shares the state's spots (in rank order, so kinds mix); otherwise seat n → spot n
+    const used: Record<string, number> = {};
+    for (const s of list) {
+      const i = f === 'all' ? (used[s.code] = (used[s.code] ?? -1) + 1) : s.n;
+      const [mx, my] = data.map.points[f][s.code][i];
+      s.tx = mx; s.ty = my; s.ts = h; s.ta = 1;
+    }
+    return list.length;
+  }
+
+  // ---- count ------------------------------------------------------------------------------------------
+  const countEl = document.querySelector<HTMLElement>('[data-count]')!;
+  const labelEl = document.querySelector<HTMLElement>('[data-label]')!;
+  let shown = 0, cFrom = 0, cTo = 0, cT0 = 0;
+  const setCount = (n: number, now: number) => { cFrom = shown; cTo = n; cT0 = now; };
+
+  // ---- apply a filter -----------------------------------------------------------------------------------
+  function apply(f: string, animate: boolean) {
+    filter = f;
+    const now = performance.now();
+    const n = targets(f);
+    labelEl.textContent = LABELS[f] ?? '';
+    floorFrom = floorA; floorTo = SHOW_FLOOR ? 1 : 0; floorT0 = animate ? now : now - 10_000;
+    setCount(n, animate ? now : now - 10_000);
+    const far = Math.hypot(data.map.w, data.map.h) * 0.5;
+    for (const s of seats) {
+      const want = matches(s, f);
+      s.fx = s.x; s.fy = s.y; s.fs = s.s; s.fa = s.a;
+      if (!animate) { if (want) { s.x = s.tx; s.y = s.ty; s.s = s.ts; s.a = 1; } else s.a = 0; s.on = want; s.dur = 0; continue; }
+      if (s.on && want) {                         // stays: regroup
+        s.t0 = now + MOVE_AT + s.rank * MOVE_SPREAD; s.dur = MOVE; s.ease = easeInOut; s.drop = 0;
+      } else if (s.on && !want) {                 // leaves: shrink, sink and fade
+        s.tx = s.x; s.ty = s.y; s.ts = 0; s.ta = 0; s.drop = 0.6;
+        s.t0 = now + s.rank * EXIT_SPREAD; s.dur = EXIT; s.ease = easeIn;
+      } else if (!s.on && want) {                 // arrives: pops up in place, from the middle of the country outwards
+        s.fx = s.tx; s.fy = s.ty; s.fs = 0; s.fa = 0; s.drop = -0.5;
+        const dist = Math.hypot(s.tx - data.map.w / 2, s.ty - data.map.h / 2) / far;
+        s.t0 = now + ENTER_AT + dist * ENTER_SPREAD; s.dur = ENTER; s.ease = easeOut;
+      } else { s.dur = 0; }
+      s.on = want;
+    }
+    kick();
+  }
+
+  // ---- drag to pan, with a little glide on release -----------------------------------------------------------
+  let dragging = false, lastX = 0, lastY = 0, lastT = 0, vx = 0, vy = 0;
+  canvas.addEventListener('pointerdown', (e) => {
+    dragging = true; lastX = e.clientX; lastY = e.clientY; lastT = performance.now(); vx = vy = 0;
+    canvas.setPointerCapture(e.pointerId); canvas.classList.add('is-dragging');
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const now = performance.now(), dt = Math.max(1, now - lastT);
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    panX += dx; panY += dy; clampPan();
+    vx = dx / dt; vy = dy / dt; lastX = e.clientX; lastY = e.clientY; lastT = now;
+    kick();
+  });
+  const release = () => { if (!dragging) return; dragging = false; canvas.classList.remove('is-dragging'); kick(); };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+
+  // ---- draw ---------------------------------------------------------------------------------------------
+  let raf = 0, prev = 0;
+  const kick = () => { if (!raf) raf = requestAnimationFrame(frame); };
+  function frame(now: number) {
+    raf = 0;
+    let busy = false;
+    const dt = prev ? Math.min(50, now - prev) : 16; prev = now;
+    // glide after a flick
+    if (!dragging && Math.hypot(vx, vy) > 0.01) {
+      panX += vx * dt; panY += vy * dt; clampPan();
+      const decay = Math.pow(0.92, dt / 16); vx *= decay; vy *= decay;
+      busy = true;
+    } else if (!dragging) { vx = vy = 0; }
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    if (!sprite.complete || !sprite.naturalWidth) { kick(); return; }
+    const aspect = sprite.naturalWidth / sprite.naturalHeight;
+    // floor: faint state borders
+    const ft = Math.min(1, Math.max(0, (now - floorT0) / 600));
+    floorA = floorFrom + (floorTo - floorFrom) * easeOut(ft);
+    if (ft < 1) busy = true;
+    if (floorA > 0.01) {
+      ctx.globalAlpha = floorA * 0.35;
+      ctx.strokeStyle = CHAIR; ctx.lineWidth = 1; ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (const ring of outlines) ring.forEach(([mx, my], i) => { const p = project(mx, my); if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); });
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    // chairs, back to front so nearer ones overlap those behind
+    for (const s of seats) {
+      if (s.dur <= 0) continue;
+      const t = Math.min(1, Math.max(0, (now - s.t0) / s.dur));
+      if (t < 1) busy = true;
+      const e = s.ease(t);
+      s.x = s.fx + (s.tx - s.fx) * e; s.y = s.fy + (s.ty - s.fy) * e;
+      s.s = s.fs + (s.ts - s.fs) * e; s.a = s.fa + (s.ta - s.fa) * Math.min(1, e * 1.4);
+      s.dropNow = s.drop * (s.drop > 0 ? e : 1 - e);
+      if (t >= 1) { s.dur = 0; s.dropNow = 0; }
+    }
+    const order = seats.filter((s) => s.a > 0.01 && s.s > 0.05).sort((p, q) => p.y - q.y);
+    for (const s of order) {
+      const p = project(s.x, s.y, s.s);
+      const h = p.size, w = h * aspect;
+      if (p.x + w < 0 || p.x - w > W || p.y < 0 || p.y - h > H) continue;   // off screen
+      ctx.globalAlpha = s.a;
+      ctx.drawImage(tinted(s.c ?? CHAIR), p.x - w / 2, p.y - h + (s.dropNow ?? 0) * h, w, h); // stands on its spot
+    }
+    ctx.globalAlpha = 1;
+    // count tween
+    const ct = Math.min(1, (now - cT0) / 700);
+    shown = Math.round(cFrom + (cTo - cFrom) * easeOut(ct));
+    countEl.textContent = shown.toLocaleString('en-NG');
+    if (ct < 1) busy = true;
+    if (busy || dragging) kick(); else prev = 0;
+  }
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+    fitScale(); clampPan();
+    kick();
+  }
+  window.addEventListener('resize', resize);
+  sprite.onload = () => kick();
+  resize();
+  // first arrival: everything pops in from the middle outwards
+  shown = 0;
+  apply(filter, true);
+
+  window.addEventListener('ras:seat-filter', (e) => {
+    const f = (e as CustomEvent<string>).detail;
+    if (f === filter) return;
+    const url = new URL(location.href);
+    if (f === 'all') url.searchParams.delete('seat'); else url.searchParams.set('seat', f);
+    history.replaceState(null, '', url);
+    apply(f, true);
+  });
+</script>

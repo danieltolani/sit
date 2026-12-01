@@ -7,12 +7,13 @@
   },
   "scripts": {
     "dev": "astro dev",
-    "build": "astro build",
+    "build": "node scripts/home-only.mjs && astro build",
     "preview": "astro preview",
     "astro": "astro"
   },
   "dependencies": {
     "@astrojs/node": "^11.1.8",
+    "@astrojs/vercel": "^11.0.22",
     "@types/three": "^0.186.0",
     "astro": "^7.4.0",
     "three": "^0.186.1"
